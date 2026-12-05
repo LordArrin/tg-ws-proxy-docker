@@ -30,7 +30,7 @@ FROM python:3.15-alpine AS runtime
 
 LABEL org.opencontainers.image.title="Telegram WebSocket Proxy" \
       org.opencontainers.image.description="MTProto proxy with WebSocket transport" \
-      org.opencontainers.image.version="1.13.0" \
+      org.opencontainers.image.version="1.13.1" \
       org.opencontainers.image.source="https://github.com/LordArrin/tg-ws-proxy-docker"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -56,10 +56,10 @@ RUN apk add --no-cache tini ca-certificates \
 
 WORKDIR /app
 
-COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder --chown=app:app /opt/venv /opt/venv
 COPY --chown=app:app proxy ./proxy
 COPY --chown=app:app LICENSE ./
-COPY entrypoint.sh /entrypoint.sh
+COPY --chown=app:app entrypoint.sh /entrypoint.sh
 
 RUN chmod +x /entrypoint.sh \
     && find /app \( -name "*.pyc" -delete \) -o \( -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null \; \) || true
