@@ -824,11 +824,11 @@ async def _run() -> None:
             sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
             sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_KEEPALIVE, 1)
             if hasattr(_socket, 'TCP_KEEPIDLE'):
-                sock.setsockopt(_socket.SOL_SOCKET, _socket.TCP_KEEPIDLE, 60)
+                sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_KEEPIDLE, 60)
             if hasattr(_socket, 'TCP_KEEPINTVL'):
-                sock.setsockopt(_socket.SOL_SOCKET, _socket.TCP_KEEPINTVL, 10)
+                sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_KEEPINTVL, 10)
             if hasattr(_socket, 'TCP_KEEPCNT'):
-                sock.setsockopt(_socket.SOL_SOCKET, _socket.TCP_KEEPCNT, 6)
+                sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_KEEPCNT, 6)
         except (OSError, AttributeError):
             pass
 
