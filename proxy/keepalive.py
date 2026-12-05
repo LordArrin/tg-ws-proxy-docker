@@ -7,7 +7,7 @@ import sys
 import signal
 import logging
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 if __name__ == '__main__' and (__package__ is None or __package__ == ''):
     _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +16,7 @@ if __name__ == '__main__' and (__package__ is None or __package__ == ''):
     __package__ = 'proxy'
 
 from .raw_websocket import RawWebSocket
+from .utils import DomainCensorFilter
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,6 +24,8 @@ logging.basicConfig(
     datefmt='%H:%M:%S'
 )
 log = logging.getLogger('keepalive')
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(DomainCensorFilter())
 
 PING_INTERVAL_MIN = 45.0
 PING_INTERVAL_MAX = 120.0
@@ -44,6 +47,8 @@ def _parse_domains(value: str) -> List[str]:
     return result
 
 WORKER_DOMAINS = _parse_domains(os.environ.get('CFPROXY_WORKER_DOMAIN', ''))
+NO_SECURE = os.environ.get('KEEPALIVE_NO_SECURE', '').strip().lower() == 'true'
+_prefer_secure = not NO_SECURE
 
 _domain_failures: Dict[str, int] = {}
 _domain_cooldown_until: Dict[str, float] = {}
@@ -71,13 +76,18 @@ def _record_success(domain: str) -> None:
     _domain_failures.pop(domain, None)
     _domain_cooldown_until.pop(domain, None)
 
-async def _ping_domain(domain: str) -> bool:
+async def _ping_domain(domain: str) -> Optional[bool]:
     path = "/apiws?dst=127.0.0.1"
-    try:
-        ws = await asyncio.wait_for(
-            RawWebSocket.connect(domain, domain, timeout=CONNECT_TIMEOUT, path=path),
-            timeout=CONNECT_TIMEOUT + 2.0
-        )
+    modes = (False,) if NO_SECURE else (_prefer_secure, not _prefer_secure)
+    for secure in modes:
+        try:
+            ws = await asyncio.wait_for(
+                RawWebSocket.connect(domain, domain, timeout=CONNECT_TIMEOUT,
+                                     path=path, secure=secure),
+                timeout=CONNECT_TIMEOUT + 2.0,
+            )
+        except Exception:
+            continue
         try:
             await asyncio.wait_for(ws.send(b'\x00'), timeout=PING_TIMEOUT)
             try:
@@ -90,11 +100,11 @@ async def _ping_domain(domain: str) -> bool:
             await asyncio.wait_for(ws.close(), timeout=2.0)
         except Exception:
             pass
-        return True
-    except Exception:
-        return False
+        return secure
+    return None
 
 async def _keepalive_loop() -> None:
+    global _prefer_secure
     log.info("Agent started")
     log.info("Domains: %s", ", ".join(WORKER_DOMAINS))
     log.info("Interval: %.0f-%.0fs", PING_INTERVAL_MIN, PING_INTERVAL_MAX)
@@ -107,9 +117,13 @@ async def _keepalive_loop() -> None:
             continue
 
         domain = random.choice(available)
-        if await _ping_domain(domain):
+        mode = await _ping_domain(domain)
+        if mode is not None:
+            if not NO_SECURE and _prefer_secure != mode:
+                _prefer_secure = mode
+                log.info("Transport preference: %s", 'TLS' if mode else 'HTTP')
             _record_success(domain)
-            log.info("OK %s", domain)
+            log.info("OK %s (%s)", domain, 'tls' if mode else 'http')
         else:
             _record_failure(domain)
             log.warning("FAIL %s", domain)

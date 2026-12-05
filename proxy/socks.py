@@ -20,6 +20,7 @@ if __name__ == '__main__' and (__package__ is None or __package__ == ''):
 
 from .raw_websocket import RawWebSocket, WsHandshakeError
 from .config import proxy_config
+from .utils import DomainCensorFilter
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,6 +28,8 @@ logging.basicConfig(
     datefmt='%H:%M:%S'
 )
 log = logging.getLogger('socks5')
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(DomainCensorFilter())
 
 
 def _env_int(name: str, default: int) -> int:
@@ -72,6 +75,8 @@ PING_INTERVAL = _env_float('SOCKS_PING_INTERVAL', 30.0)
 # Optional socket buffer override for THIS process (proxy_config here is the
 # dataclass default, not the --buf-kb passed to tg_ws_proxy.py).
 BUF_KB = _env_int('SOCKS_BUF_KB', 0)
+NO_SECURE = os.environ.get('SOCKS_NO_SECURE', '').strip().lower() == 'true'
+HEDGE_DELAY = _env_float('SOCKS_HEDGE_DELAY', 1.0)
 
 WS_MAX_FRAME_SIZE = 64 * 1024
 HANDSHAKE_READ_TIMEOUT = 10.0
@@ -121,6 +126,8 @@ class _SocksStats:
         self.pool_hits = 0
         self.pool_misses = 0
         self.handshake_fail = 0
+        self.tls_ok = 0
+        self.http_ok = 0
         self.bytes_up = 0
         self.bytes_down = 0
 
@@ -129,7 +136,7 @@ class _SocksStats:
         pool_s = f"{self.pool_hits}/{pool_total}" if pool_total else "n/a"
         return (f"total={self.total} active={self.active}/{MAX_CONNS} "
                 f"busy_reject={self.rejected_busy} pool={pool_s} "
-                f"hs_fail={self.handshake_fail} "
+                f"hs_fail={self.handshake_fail} tls={self.tls_ok} http={self.http_ok} "
                 f"up={self.bytes_up} down={self.bytes_down}")
 
 
@@ -141,48 +148,81 @@ class WsConnectionPool:
         self._idle: Dict[Tuple[str, int], Deque[Tuple[RawWebSocket, float]]] = {}
         self._lock = asyncio.Lock()
         self._recent: Dict[Tuple[str, int], float] = {}
-        self._failures: Dict[str, int] = {}
-        self._cooldown_until: Dict[str, float] = {}
+        self._failures: Dict[Tuple[str, bool], int] = {}
+        self._cooldown_until: Dict[Tuple[str, bool], float] = {}
+        self._prefer_secure: bool = not NO_SECURE
 
     # ---- circuit breaker ----
-    def _ordered_domains(self, domains: List[str]) -> List[str]:
+    def _candidates(self, domains: List[str]
+                    ) -> Tuple[Deque[Tuple[str, bool]], Deque[Tuple[str, bool]]]:
         now = time.monotonic()
-        healthy = [d for d in domains if self._cooldown_until.get(d, 0.0) <= now]
-        if healthy:
-            random.shuffle(healthy)
-            return healthy
-        if not domains:
-            return []
-        # All cooling down: probe the one whose cooldown expires soonest.
-        probe = min(domains, key=lambda d: self._cooldown_until.get(d, 0.0))
-        return [probe]
+        modes = (False,) if NO_SECURE else (True, False)
+        healthy: List[Tuple[str, bool]] = []
+        cooling: List[Tuple[float, Tuple[str, bool]]] = []
+        for d in domains:
+            for secure in modes:
+                key = (d, secure)
+                until = self._cooldown_until.get(key, 0.0)
+                if until <= now:
+                    healthy.append(key)
+                else:
+                    cooling.append((until, key))
+        if not healthy:
+            if cooling:
+                cooling.sort(key=lambda item: item[0])
+                return deque([cooling[0][1]]), deque()
+            return deque(), deque()
+        pref = self._prefer_secure
+        primary = [k for k in healthy if k[1] == pref]
+        secondary = [k for k in healthy if k[1] != pref]
+        random.shuffle(primary)
+        random.shuffle(secondary)
+        if not primary:
+            primary, secondary = secondary, []
+        return deque(primary), deque(secondary)
 
-    def _record_failure(self, domain: str, exc: BaseException) -> None:
-        failures = self._failures.get(domain, 0) + 1
-        self._failures[domain] = failures
+    def _record_failure(self, key: Tuple[str, bool], exc: BaseException) -> None:
+        domain, secure = key
+        failures = self._failures.get(key, 0) + 1
+        self._failures[key] = failures
         if failures >= BREAKER_MAX_FAILURES:
             cooldown = min(
                 BREAKER_COOLDOWN_BASE * (2 ** (failures - BREAKER_MAX_FAILURES)),
                 BREAKER_COOLDOWN_MAX,
-            )
+            ) * random.uniform(0.8, 1.2)
             if isinstance(exc, WsHandshakeError) and exc.status_code == 429:
                 cooldown = max(cooldown, 120.0)
-            cooldown *= random.uniform(0.8, 1.2)
-            self._cooldown_until[domain] = time.monotonic() + cooldown
-            log.warning("Worker %s failed %d times, cooldown %.0fs",
-                        domain, failures, cooldown)
+                for sibling in (True, False):
+                    sibling_key = (domain, sibling)
+                    self._failures[sibling_key] = max(self._failures.get(sibling_key, 0), failures)
+                    self._cooldown_until[sibling_key] = max(
+                        self._cooldown_until.get(sibling_key, 0.0), time.monotonic() + cooldown)
+            else:
+                self._cooldown_until[key] = max(
+                    self._cooldown_until.get(key, 0.0), time.monotonic() + cooldown)
+            log.warning("Worker %s (%s) failed %d times, cooldown %.0fs",
+                        domain, 'tls' if secure else 'http', failures, cooldown)
 
-    def _record_success(self, domain: str) -> None:
-        self._failures.pop(domain, None)
-        self._cooldown_until.pop(domain, None)
+    def _record_success(self, key: Tuple[str, bool]) -> None:
+        domain, secure = key
+        self._failures.pop(key, None)
+        self._cooldown_until.pop(key, None)
+        if secure:
+            _stats.tls_ok += 1
+        else:
+            _stats.http_ok += 1
+        if not NO_SECURE and self._prefer_secure != secure:
+            self._prefer_secure = secure
+            log.info("Worker transport preference: %s", 'TLS' if secure else 'HTTP')
 
     def cooldown_summary(self) -> str:
         now = time.monotonic()
         parts = []
         for d in WORKER_DOMAINS:
-            until = self._cooldown_until.get(d, 0.0)
-            if until > now:
-                parts.append(f"{d}:{until - now:.0f}s")
+            for secure in ((False,) if NO_SECURE else (True, False)):
+                until = self._cooldown_until.get((d, secure), 0.0)
+                if until > now:
+                    parts.append(f"{d}/{'tls' if secure else 'http'}:{until - now:.0f}s")
         return ", ".join(parts) if parts else "none"
 
     # ---- staleness (same checks as proxy/pool.py) ----
@@ -224,66 +264,85 @@ class WsConnectionPool:
         _stats.pool_misses += 1
         return await self._create_new(target_ip, target_port, domains, budget)
 
-    async def _connect_one(self, domain: str, target_ip: str,
-                           path: str, timeout: float) -> RawWebSocket:
+    async def _connect_one(self, domain: str, path: str,
+                           timeout: float, secure: bool) -> RawWebSocket:
         return await asyncio.wait_for(
-            RawWebSocket.connect(domain, domain, timeout=timeout, path=path),
+            RawWebSocket.connect(domain, domain, timeout=timeout, path=path, secure=secure),
             timeout=timeout + 0.5,
         )
 
     async def _create_new(self, target_ip: str, target_port: int,
                           domains: List[str], budget: float) -> Optional[RawWebSocket]:
-        """Fast handshake: up to 2 domains in flight, first success wins,
-        hard overall budget. Replaces the old 5 x N x 17s retry storm."""
-        deadline = time.monotonic() + budget
-        ordered = self._ordered_domains(domains)
-        if not ordered:
+        started = time.monotonic()
+        deadline = started + budget
+        primary, secondary = self._candidates(domains)
+        if not primary:
             return None
         path = f"/apiws?{urlencode({'dst': target_ip})}"
-
-        pending: Dict[asyncio.Task, str] = {}
-        idx = 0
+        hedge_at = started + max(0.0, min(HEDGE_DELAY, budget * 0.5))
+        hedged = False
+        pending: Dict[asyncio.Task, Tuple[str, bool]] = {}
 
         def _seed() -> None:
-            nonlocal idx
-            while idx < len(ordered) and len(pending) < 2:
+            cap = 4 if hedged else 2
+            while len(pending) < cap:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.2:
                     break
-                d = ordered[idx]
-                idx += 1
+                if primary:
+                    key = primary.popleft()
+                elif hedged and secondary:
+                    key = secondary.popleft()
+                else:
+                    break
                 pending[asyncio.create_task(
-                    self._connect_one(d, target_ip, path, remaining))] = d
+                    self._connect_one(key[0], path, remaining, key[1]))] = key
 
         _seed()
         result: Optional[RawWebSocket] = None
         try:
-            while pending:
+            while True:
+                if not pending:
+                    _seed()
+                    if not pending:
+                        break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
+                wait_timeout = remaining if hedged else min(remaining, max(0.0, hedge_at - time.monotonic()))
                 done, _ = await asyncio.wait(
-                    pending.keys(), timeout=remaining,
+                    pending.keys(), timeout=wait_timeout,
                     return_when=asyncio.FIRST_COMPLETED)
                 if not done:
+                    if not hedged and time.monotonic() >= hedge_at:
+                        hedged = True
+                        _seed()
+                        continue
                     break
                 for t in done:
-                    d = pending.pop(t)
+                    key = pending.pop(t)
                     try:
                         ws = t.result()
                     except Exception as exc:
                         _stats.handshake_fail += 1
-                        self._record_failure(d, exc)
-                        log.debug("WS fail via %s: %r", d, exc)
+                        self._record_failure(key, exc)
+                        log.debug("WS fail via %s (%s): %r",
+                                  key[0], 'tls' if key[1] else 'http', exc)
                         continue
                     if result is None:
                         result = ws
-                        self._record_success(d)
+                        self._record_success(key)
                     else:
                         asyncio.create_task(self._quiet_close(ws))
                 if result is not None:
                     break
+                if not hedged and not primary and not pending:
+                    hedged = True
                 _seed()
+            if result is None:
+                for key in pending.values():
+                    _stats.handshake_fail += 1
+                    self._record_failure(key, asyncio.TimeoutError())
             return result
         finally:
             for t in pending:
@@ -765,11 +824,11 @@ async def _run() -> None:
             sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
             sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_KEEPALIVE, 1)
             if hasattr(_socket, 'TCP_KEEPIDLE'):
-                sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_KEEPIDLE, 60)
+                sock.setsockopt(_socket.SOL_SOCKET, _socket.TCP_KEEPIDLE, 60)
             if hasattr(_socket, 'TCP_KEEPINTVL'):
-                sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_KEEPINTVL, 10)
+                sock.setsockopt(_socket.SOL_SOCKET, _socket.TCP_KEEPINTVL, 10)
             if hasattr(_socket, 'TCP_KEEPCNT'):
-                sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_KEEPCNT, 6)
+                sock.setsockopt(_socket.SOL_SOCKET, _socket.TCP_KEEPCNT, 6)
         except (OSError, AttributeError):
             pass
 
@@ -785,7 +844,8 @@ async def _run() -> None:
     log.info(" Listen  : %s:%d", SOCKS_HOST, SOCKS_PORT)
     log.info(" Auth    : %s", "ENABLED" if REQUIRE_AUTH else "DISABLED")
     log.info(" Workers : %s", ", ".join(WORKER_DOMAINS))
-    log.info(" Note    : Only port 443 supported (Worker limitation)")
+    log.info(" Transport: %s",
+             "HTTP only" if NO_SECURE else f"adaptive TLS/HTTP (hedge {HEDGE_DELAY:.1f}s)")
     log.info(" Conns   : max=%d queue=%.1fs connect_budget=%.1fs",
              MAX_CONNS, QUEUE_TIMEOUT, CONNECT_BUDGET)
     log.info(" Idle    : %.0fs (activity-based) ping=%.0fs",
