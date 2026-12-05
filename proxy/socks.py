@@ -151,6 +151,7 @@ class WsConnectionPool:
         self._failures: Dict[Tuple[str, bool], int] = {}
         self._cooldown_until: Dict[Tuple[str, bool], float] = {}
         self._prefer_secure: bool = not NO_SECURE
+        self._prewarm_busy = False
 
     # ---- circuit breaker ----
     def _candidates(self, domains: List[str]
@@ -366,41 +367,45 @@ class WsConnectionPool:
     async def prewarm(self) -> None:
         if PREWARM_PER_TARGET <= 0 or not WORKER_DOMAINS:
             return
-        if _stats.active >= MAX_CONNS:
+        if self._prewarm_busy or _stats.active >= MAX_CONNS:
             return
-        now = time.monotonic()
-        keys = [k for k, ts in list(self._recent.items()) if now - ts <= TARGET_TTL]
-        for key in keys:
-            if _stats.active >= MAX_CONNS:
-                break
-            target_ip, target_port = key
-            async with self._lock:
-                bucket = self._idle.setdefault(key, deque())
-                # drop stale
-                fresh: Deque[Tuple[RawWebSocket, float]] = deque()
-                while bucket:
-                    ws, created = bucket.popleft()
-                    if self._is_stale(ws, created, now):
-                        asyncio.create_task(self._quiet_close(ws))
-                    else:
-                        fresh.append((ws, created))
-                bucket.extend(fresh)
-                needed = PREWARM_PER_TARGET - len(bucket)
-                total_idle = sum(len(b) for b in self._idle.values())
-                if total_idle >= POOL_MAX_TOTAL:
-                    needed = 0
-            for _ in range(max(0, needed)):
-                ws = await self._create_new(target_ip, target_port,
-                                            WORKER_DOMAINS, PREWARM_CONNECT_BUDGET)
-                if ws is None:
+        self._prewarm_busy = True
+        try:
+            now = time.monotonic()
+            keys = [k for k, ts in list(self._recent.items()) if now - ts <= TARGET_TTL]
+            for key in keys:
+                if _stats.active >= MAX_CONNS:
                     break
+                target_ip, target_port = key
                 async with self._lock:
+                    bucket = self._idle.setdefault(key, deque())
+                    # drop stale
+                    fresh: Deque[Tuple[RawWebSocket, float]] = deque()
+                    while bucket:
+                        ws, created = bucket.popleft()
+                        if self._is_stale(ws, created, now):
+                            asyncio.create_task(self._quiet_close(ws))
+                        else:
+                            fresh.append((ws, created))
+                    bucket.extend(fresh)
+                    needed = PREWARM_PER_TARGET - len(bucket)
                     total_idle = sum(len(b) for b in self._idle.values())
                     if total_idle >= POOL_MAX_TOTAL:
-                        asyncio.create_task(self._quiet_close(ws))
+                        needed = 0
+                for _ in range(max(0, needed)):
+                    ws = await self._create_new(target_ip, target_port,
+                                                WORKER_DOMAINS, PREWARM_CONNECT_BUDGET)
+                    if ws is None:
                         break
-                    self._idle.setdefault(key, deque()).append((ws, time.monotonic()))
-                log.debug("Prewarmed WS for %s:%d", target_ip, target_port)
+                    async with self._lock:
+                        total_idle = sum(len(b) for b in self._idle.values())
+                        if total_idle >= POOL_MAX_TOTAL:
+                            asyncio.create_task(self._quiet_close(ws))
+                            break
+                        self._idle.setdefault(key, deque()).append((ws, time.monotonic()))
+                    log.debug("Prewarmed WS for %s:%d", target_ip, target_port)
+        finally:
+            self._prewarm_busy = False
 
     async def cleanup(self) -> None:
         async with self._lock:
@@ -716,6 +721,11 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
         _stats.active += 1
         counted_active = True
         activity = [time.monotonic()]
+
+        if PREWARM_PER_TARGET > 0:
+            task = asyncio.create_task(_ws_pool.prewarm())
+            _handler_tasks.add(task)
+            task.add_done_callback(_handler_tasks.discard)
 
         t_up = asyncio.create_task(_tcp_to_ws(reader, ws, label, stop_event, activity))
         t_dn = asyncio.create_task(_ws_to_tcp(ws, writer, label, stop_event, activity))

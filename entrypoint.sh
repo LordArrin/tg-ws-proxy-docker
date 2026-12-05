@@ -37,12 +37,24 @@ fi
 
 if [ "${SOCKS_ENABLED:-false}" = "true" ] && [ -n "${CFPROXY_WORKER_DOMAIN:-}" ]; then
     echo "[Entrypoint] Starting SOCKS5 proxy on port ${SOCKS_PORT:-1080}..."
-    /opt/venv/bin/python -u proxy/socks.py &
+    (
+        while :; do
+            /opt/venv/bin/python -u proxy/socks.py || true
+            echo "[Entrypoint] SOCKS5 exited, restarting in 5s"
+            sleep 5
+        done
+    ) &
 fi
 
 if [ "${KEEPALIVE:-false}" = "true" ] && [ -n "${CFPROXY_WORKER_DOMAIN:-}" ]; then
     echo "[Entrypoint] Starting keepalive agent..."
-    /opt/venv/bin/python -u proxy/keepalive.py &
+    (
+        while :; do
+            /opt/venv/bin/python -u proxy/keepalive.py || true
+            echo "[Entrypoint] KeepAlive exited, restarting in 5s"
+            sleep 5
+        done
+    ) &
 fi
 
 echo "[Entrypoint] Starting MTProto proxy..."
