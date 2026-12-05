@@ -10,7 +10,7 @@
 | `PROXY_HOST` | `0.0.0.0` | Хост прокси |
 | `PROXY_SECRET` | `random` | 32 hex chars secret для авторизации клиентов. (Команда для генерации - `openssl rand -hex 16`) |
 | `PROXY_DC_IPS` | `2:149.154.167.220 4:149.154.167.220` | Целевой IP для DC (можно указать несколько раз) |
-| `PROXY_BUF` | `4096` | Размер буфера в КБ |
+| `PROXY_BUF` | `1024` | Размер буфера в КБ |
 | `PROXY_POOL_SIZE` | `2` | Количество заготовленных соединений на каждый DC |
 | `NO_CFPROXY` | `false` | Отключить попытку [проксирования через Cloudflare](https://github.com/Flowseal/tg-ws-proxy/blob/main/docs/RU/CfProxy.md) |
 | `NO_H2` | `false` | Отключить новый [экспериментальный режим проксирования медиа](https://github.com/Flowseal/tg-ws-proxy/discussions/1391) |
