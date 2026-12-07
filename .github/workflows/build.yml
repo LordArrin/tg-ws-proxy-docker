@@ -19,17 +19,20 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   prepare:
     runs-on: ubuntu-26.04
     outputs:
-      date: ${{ steps.date.outputs.date }}
+      date: ${{ steps.setup.outputs.date }}
+      image_name: ${{ steps.setup.outputs.image_name }}
     steps:
-      - name: Set build date (UTC, single source of truth)
-        id: date
-        run: echo "date=$(date -u +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+      - name: Set build date and lowercase image name
+        id: setup
+        run: |
+          echo "date=$(date -u +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+          # ${GITHUB_REPOSITORY,,} forces lowercase (e.g., LordArrin/repo -> lordarrin/repo)
+          echo "image_name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
@@ -138,11 +141,11 @@ jobs:
           provenance: false
           sbom: false
           tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${{ matrix.suffix }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}
+            ${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:latest-${{ matrix.suffix }}
+            ${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}
           build-args: ${{ matrix.build_args }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.cache }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.cache }},mode=max,image-manifest=true
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:buildcache-${{ matrix.cache }}
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:buildcache-${{ matrix.cache }},mode=max,image-manifest=true
           no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
 
   create-manifests:
@@ -163,9 +166,9 @@ jobs:
       - name: Create and push manifests
         env:
           DATE: ${{ needs.prepare.outputs.date }}
+          IMG: ${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}
         run: |
           set -eu
-          IMG="${REGISTRY}/${IMAGE_NAME}"
           
           # Modern multi-arch
           docker buildx imagetools create -t "$IMG:latest-modern" \
@@ -200,9 +203,9 @@ jobs:
       - name: Sync images to Docker Hub
         env:
           DATE: ${{ needs.prepare.outputs.date }}
+          IMG: ${{ needs.prepare.outputs.image_name }}
         run: |
           set -eu
-          IMG="${IMAGE_NAME}"
           for TAG in latest latest-modern "${DATE}" "${DATE}-modern"; do
             echo "Syncing ${IMG}:${TAG} ..."
             skopeo copy --all "docker://${REGISTRY}/${IMG}:${TAG}" "docker://docker.io/${IMG}:${TAG}"
