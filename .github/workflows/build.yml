@@ -76,7 +76,7 @@ jobs:
             suffix: modern-arm64
             cache: arm64-modern
             build_args: |
-              ARM_MARCH=armv8.2-a+crypto+crc+lse+rdm
+              ARM_MARCH=armv8.2-a+crypto+crc+lse+rdma
               ARM_MTUNE=generic
               ARM_CFI_FLAGS=-mbranch-protection=standard
               BUILD_JOBS=0
