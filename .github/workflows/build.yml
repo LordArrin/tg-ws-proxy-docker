@@ -43,61 +43,39 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       date: ${{ steps.date.outputs.date }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - name: Set build date (UTC)
         id: date
         run: echo "date=$(date -u +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
 
+      - name: Select build matrix
+        id: matrix
+        run: |
+          set -eu
+          cat > matrix.json <<'JSON'
+          {"include":[
+            {"arch":"amd64","runner":"ubuntu-26.04","suffix":"amd64","cache":"amd64-base","build_args":"X86_MARCH=x86-64\nX86_CFI_FLAGS=-fcf-protection=full\nBUILD_JOBS=0\nENABLE_LTO=ON\nENABLE_PGO=ON"},
+            {"arch":"amd64","runner":"ubuntu-26.04","suffix":"modern-amd64","cache":"amd64-modern","build_args":"X86_MARCH=x86-64-v3\nX86_CFI_FLAGS=-fcf-protection=full\nBUILD_JOBS=0\nENABLE_LTO=ON\nENABLE_PGO=ON"},
+            {"arch":"arm64","runner":"ubuntu-26.04-arm","suffix":"arm64","cache":"arm64-base","build_args":"ARM_MARCH=armv8-a\nARM_CFI_FLAGS=-mbranch-protection=standard\nBUILD_JOBS=0\nENABLE_LTO=ON\nENABLE_PGO=ON"},
+            {"arch":"arm64","runner":"ubuntu-26.04-arm","suffix":"modern-arm64","cache":"arm64-modern","build_args":"ARM_MARCH=armv8.2-a+crypto+crc+lse+rdma\nARM_CFI_FLAGS=-mbranch-protection=standard\nBUILD_JOBS=0\nENABLE_LTO=ON\nENABLE_PGO=ON"}
+          ]}
+          JSON
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            jq -c '{include: [.include[] | select(.suffix == "amd64")]}' matrix.json > out.json
+          else
+            jq -c '.' matrix.json > out.json
+          fi
+          echo "matrix=$(cat out.json)" >> "$GITHUB_OUTPUT"
+
   build:
     needs: prepare
-    if: github.event_name != 'pull_request' || matrix.suffix == 'amd64'
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-26.04
-            suffix: amd64
-            cache: amd64-base
-            build_args: |
-              X86_MARCH=x86-64
-              X86_CFI_FLAGS=-fcf-protection=full
-              BUILD_JOBS=0
-              ENABLE_LTO=ON
-              ENABLE_PGO=ON
-          - arch: amd64
-            runner: ubuntu-26.04
-            suffix: modern-amd64
-            cache: amd64-modern
-            build_args: |
-              X86_MARCH=x86-64-v3
-              X86_CFI_FLAGS=-fcf-protection=full
-              BUILD_JOBS=0
-              ENABLE_LTO=ON
-              ENABLE_PGO=ON
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-            suffix: arm64
-            cache: arm64-base
-            build_args: |
-              ARM_MARCH=armv8-a
-              ARM_CFI_FLAGS=-mbranch-protection=standard
-              BUILD_JOBS=0
-              ENABLE_LTO=ON
-              ENABLE_PGO=ON
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-            suffix: modern-arm64
-            cache: arm64-modern
-            build_args: |
-              ARM_MARCH=armv8.2-a+crypto+crc+lse+rdma
-              ARM_CFI_FLAGS=-mbranch-protection=standard
-              BUILD_JOBS=0
-              ENABLE_LTO=ON
-              ENABLE_PGO=ON
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
