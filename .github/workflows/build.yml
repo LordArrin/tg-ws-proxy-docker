@@ -4,135 +4,101 @@ on:
   workflow_dispatch:
     inputs:
       no_cache:
-        description: "Rebuild without cache (force full rebuild)"
+        description: "Rebuild without cache (refresh Alpine base and packages)"
         required: false
         type: boolean
         default: false
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: build-publish-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
+  IMAGE_NAME: lordarrin/tg-ws-proxy
 
 jobs:
   prepare:
     runs-on: ubuntu-26.04
     outputs:
-      date: ${{ steps.setup.outputs.date }}
-      image_name: ${{ steps.setup.outputs.image_name }}
+      date: ${{ steps.date.outputs.date }}
     steps:
-      - name: Set build date and lowercase image name
-        id: setup
-        run: |
-          echo "date=$(date -u +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
-          # ${GITHUB_REPOSITORY,,} forces lowercase (e.g., LordArrin/repo -> lordarrin/repo)
-          echo "image_name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Set build date (UTC)
+        id: date
+        run: echo "date=$(date -u +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
+    if: github.event_name != 'pull_request' || matrix.suffix == 'amd64'
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          # --- AMD64 MODERN ---
-          - arch: amd64
-            runner: ubuntu-26.04
-            suffix: modern-amd64
-            cache: amd64-modern
-            build_args: |
-              X86_MARCH=x86-64-v3
-              X86_MTUNE=generic
-              X86_CFI_FLAGS=-fcf-protection=full
-              BUILD_JOBS=0
-              ENABLE_LTO=ON
-              ENABLE_PGO=ON
-              ENABLE_TAIL_CALL=OFF
-              CRYPTOGRAPHY_FROM_SOURCE=ON
-          
-          # --- AMD64 BASE ---
           - arch: amd64
             runner: ubuntu-26.04
             suffix: amd64
             cache: amd64-base
             build_args: |
               X86_MARCH=x86-64
-              X86_MTUNE=generic
               X86_CFI_FLAGS=-fcf-protection=full
               BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
-              ENABLE_TAIL_CALL=OFF
-              CRYPTOGRAPHY_FROM_SOURCE=ON
-
-          # --- ARM64 MODERN ---
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-            suffix: modern-arm64
-            cache: arm64-modern
+          - arch: amd64
+            runner: ubuntu-26.04
+            suffix: modern-amd64
+            cache: amd64-modern
             build_args: |
-              ARM_MARCH=armv8.2-a+crypto+crc+lse+rdma
-              ARM_MTUNE=generic
-              ARM_CFI_FLAGS=-mbranch-protection=standard
+              X86_MARCH=x86-64-v3
+              X86_CFI_FLAGS=-fcf-protection=full
               BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
-              ENABLE_TAIL_CALL=OFF
-              CRYPTOGRAPHY_FROM_SOURCE=ON
-
-          # --- ARM64 BASE ---
           - arch: arm64
             runner: ubuntu-26.04-arm
             suffix: arm64
             cache: arm64-base
             build_args: |
               ARM_MARCH=armv8-a
-              ARM_MTUNE=generic
               ARM_CFI_FLAGS=-mbranch-protection=standard
               BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
-              ENABLE_TAIL_CALL=OFF
-              CRYPTOGRAPHY_FROM_SOURCE=ON
-
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+            suffix: modern-arm64
+            cache: arm64-modern
+            build_args: |
+              ARM_MARCH=armv8.2-a+crypto+crc+lse+rdma
+              ARM_CFI_FLAGS=-mbranch-protection=standard
+              BUILD_JOBS=0
+              ENABLE_LTO=ON
+              ENABLE_PGO=ON
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GHCR_TOKEN }}
 
-      - name: Restore ccache
-        uses: actions/cache@v4
-        id: ccache
-        with:
-          path: ccache-mount
-          key: ccache-${{ matrix.cache }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ matrix.cache }}-
-
-      - name: Inject ccache into BuildKit
-        uses: reproducible-containers/buildkit-cache-dance@v3
-        with:
-          cache-map: |
-            { "ccache-mount": "/ccache" }
-          skip-extraction: ${{ steps.ccache.outputs.cache-hit }}
-
       - name: Build and push ${{ matrix.suffix }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -140,24 +106,27 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           provenance: false
           sbom: false
-          tags: |
-            ${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:latest-${{ matrix.suffix }}
-            ${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}
-          build-args: ${{ matrix.build_args }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:buildcache-${{ matrix.cache }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}:buildcache-${{ matrix.cache }},mode=max,image-manifest=true
           no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${{ matrix.suffix }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.cache }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache-{2},mode=max,image-manifest=true', env.REGISTRY, env.IMAGE_NAME, matrix.cache) || '' }}
 
   create-manifests:
     needs: [prepare, build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
@@ -166,48 +135,15 @@ jobs:
       - name: Create and push manifests
         env:
           DATE: ${{ needs.prepare.outputs.date }}
-          IMG: ${{ env.REGISTRY }}/${{ needs.prepare.outputs.image_name }}
         run: |
           set -eu
-          
-          # Modern multi-arch
-          docker buildx imagetools create -t "$IMG:latest-modern" \
-            "$IMG:latest-modern-amd64" "$IMG:latest-modern-arm64"
-          docker buildx imagetools create -t "$IMG:${DATE}-modern" \
-            "$IMG:${DATE}-modern-amd64" "$IMG:${DATE}-modern-arm64"
-            
-          # Base multi-arch
+          IMG="${REGISTRY}/${IMAGE_NAME}"
           docker buildx imagetools create -t "$IMG:latest" \
             "$IMG:latest-amd64" "$IMG:latest-arm64"
           docker buildx imagetools create -t "$IMG:${DATE}" \
             "$IMG:${DATE}-amd64" "$IMG:${DATE}-arm64"
+          docker buildx imagetools create -t "$IMG:latest-modern" \
+            "$IMG:latest-modern-amd64" "$IMG:latest-modern-arm64"
+          docker buildx imagetools create -t "$IMG:${DATE}-modern" \
+            "$IMG:${DATE}-modern-amd64" "$IMG:${DATE}-modern-arm64"
 
-  sync-to-dockerhub:
-    needs: [prepare, create-manifests]
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Install skopeo
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y skopeo
-
-      - name: Log in to GHCR
-        run: skopeo login ghcr.io --username "${{ github.repository_owner }}" --password "${{ secrets.GHCR_TOKEN }}"
-
-      - name: Log in to Docker Hub
-        run: skopeo login docker.io --username "${{ secrets.DOCKERHUB_USERNAME }}" --password "${{ secrets.DOCKERHUB_TOKEN }}"
-
-      - name: Sync images to Docker Hub
-        env:
-          DATE: ${{ needs.prepare.outputs.date }}
-          IMG: ${{ needs.prepare.outputs.image_name }}
-        run: |
-          set -eu
-          for TAG in latest latest-modern "${DATE}" "${DATE}-modern"; do
-            echo "Syncing ${IMG}:${TAG} ..."
-            skopeo copy --all "docker://${REGISTRY}/${IMG}:${TAG}" "docker://docker.io/${IMG}:${TAG}"
-          done
-          echo "All images synced to Docker Hub"
