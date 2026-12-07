@@ -113,7 +113,7 @@ jobs:
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Restore ccache
         uses: actions/cache@v4
@@ -161,7 +161,7 @@ jobs:
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Create and push manifests
         env:
@@ -195,7 +195,7 @@ jobs:
           sudo apt-get install -y skopeo
 
       - name: Log in to GHCR
-        run: skopeo login ghcr.io --username "${{ github.repository_owner }}" --password "${{ secrets.GITHUB_TOKEN }}"
+        run: skopeo login ghcr.io --username "${{ github.repository_owner }}" --password "${{ secrets.GHCR_TOKEN }}"
 
       - name: Log in to Docker Hub
         run: skopeo login docker.io --username "${{ secrets.DOCKERHUB_USERNAME }}" --password "${{ secrets.DOCKERHUB_TOKEN }}"
