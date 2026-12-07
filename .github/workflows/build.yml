@@ -1,5 +1,14 @@
 name: Build and publish Docker image
 
+on:
+  workflow_dispatch:
+    inputs:
+      no_cache:
+        description: "Rebuild without cache (force full rebuild)"
+        required: false
+        type: boolean
+        default: false
+
 permissions:
   contents: read
   packages: write
