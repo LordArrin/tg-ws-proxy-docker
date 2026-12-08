@@ -1,8 +1,6 @@
 name: Build and push images
 
 on:
-  schedule:
-    - cron: '17 3 * * 0'
   workflow_dispatch:
     inputs:
       no_cache:
@@ -45,7 +43,7 @@ jobs:
             build_args: |
               X86_MARCH=x86-64-v3
               X86_CFI_FLAGS=-fcf-protection=full
-              BUILD_JOBS=2
+              BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
           - arch: amd64
@@ -55,7 +53,7 @@ jobs:
             build_args: |
               X86_MARCH=x86-64
               X86_CFI_FLAGS=
-              BUILD_JOBS=2
+              BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
           - arch: arm64
@@ -65,7 +63,7 @@ jobs:
             build_args: |
               ARM_MARCH=armv8.2-a+crypto+crc+lse+rdma
               ARM_CFI_FLAGS=-mbranch-protection=standard
-              BUILD_JOBS=2
+              BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
           - arch: arm64
@@ -75,14 +73,21 @@ jobs:
             build_args: |
               ARM_MARCH=armv8-a
               ARM_CFI_FLAGS=-mbranch-protection=standard
-              BUILD_JOBS=2
+              BUILD_JOBS=0
               ENABLE_LTO=ON
               ENABLE_PGO=ON
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get clean || true
+          docker image prune -af || true
+          df -h
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -102,7 +107,8 @@ jobs:
           pull: true
           push: true
           provenance: false
-          no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
+          no-cache: ${{ inputs.no_cache == true }}
+          no-cache-filters: runtime
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${{ matrix.suffix }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}

@@ -1,5 +1,5 @@
 ARG ALPINE_VERSION=3.25
-ARG IMAGE_VERSION=1.14.0
+ARG IMAGE_VERSION=1.15.0
 
 ARG PYTHON_VERSION=3.15.2
 ARG OPENSSL_VERSION=4.1.1
@@ -46,7 +46,7 @@ RUN apk update && apk upgrade --no-cache && \
 RUN <<'SCRIPT'
 set -eu
 if [ "$BUILD_JOBS" = "0" ]; then NB_PROC="$(nproc)"; else NB_PROC="$BUILD_JOBS"; fi
-if [ "$ENABLE_LTO" = "ON" ]; then LTO_FLAG="-flto=auto"; PY_LTO="--with-lto"; else LTO_FLAG=""; PY_LTO=""; fi
+if [ "$ENABLE_LTO" = "ON" ]; then LTO_FLAG="-flto=$NB_PROC"; PY_LTO="--with-lto"; else LTO_FLAG=""; PY_LTO=""; fi
 if [ "$ENABLE_PGO" = "ON" ]; then PY_PGO="--enable-optimizations"; else PY_PGO=""; fi
 if [ "$ENABLE_TAIL_CALL" = "ON" ]; then PY_TAILCALL="--with-tail-call-interp=yes"; else PY_TAILCALL=""; fi
 
@@ -66,8 +66,8 @@ export NB_PROC='$NB_PROC'
 export LTO_FLAG='$LTO_FLAG' PY_LTO='$PY_LTO' PY_PGO='$PY_PGO' PY_TAILCALL='$PY_TAILCALL'
 export MARCH='$MARCH' MTUNE='$MTUNE' CFI_FLAGS='$CFI_FLAGS'
 export HARDENING_CFLAGS='$HARDENING_CFLAGS'
-export OPT_CFLAGS='-O3 -march=$MARCH -mtune=$MTUNE -pipe -g1 -grecord-gcc-switches $LTO_FLAG $HARDENING_CFLAGS'
-export OPT_CFLAGS_NOLTO='-O3 -march=$MARCH -mtune=$MTUNE -pipe -g1 -grecord-gcc-switches $HARDENING_CFLAGS'
+export OPT_CFLAGS='-O3 -march=$MARCH -mtune=$MTUNE -pipe -g0 $LTO_FLAG $HARDENING_CFLAGS'
+export OPT_CFLAGS_NOLTO='-O3 -march=$MARCH -mtune=$MTUNE -pipe -g0 $HARDENING_CFLAGS'
 export OPT_LDFLAGS='-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,-z,defs -Wl,--build-id=sha1 -Wl,--as-needed $CFI_FLAGS $LTO_FLAG'
 export OPT_LDFLAGS_BASE='-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,--build-id=sha1 -Wl,--as-needed $CFI_FLAGS'
 export ALL_PKG_CONFIG_PATH='/usr/local/libffi/lib/pkgconfig:/usr/local/xz/lib/pkgconfig:/usr/local/zlib-ng/lib/pkgconfig:/usr/local/ssl/lib64/pkgconfig:/usr/local/ssl/lib/pkgconfig'
@@ -94,6 +94,7 @@ cmake --install build
 ln -sf /usr/local/zlib-ng/include/zlib.h /usr/include/zlib.h
 ln -sf /usr/local/zlib-ng/include/zconf.h /usr/include/zconf.h
 test -f /usr/local/zlib-ng/lib/libz.a || { echo "GATE: libz.a missing" >&2; exit 1; }
+rm -rf "/tmp/zlib-ng-${ZLIB_NG_VERSION}"
 echo "zlib-ng gates: OK"
 SCRIPT
 
@@ -110,6 +111,7 @@ make -j "$NB_PROC" && make install
 test -f /usr/local/libffi/lib/libffi.a || { echo "GATE: libffi.a missing" >&2; exit 1; }
 test -f /usr/local/libffi/include/ffi.h || { echo "GATE: ffi.h missing" >&2; exit 1; }
 test -f /usr/local/libffi/lib/pkgconfig/libffi.pc || { echo "GATE: libffi.pc missing" >&2; exit 1; }
+rm -rf "/tmp/libffi-${LIBFFI_VERSION}"
 echo "libffi gates: OK"
 SCRIPT
 
@@ -125,6 +127,7 @@ cd "/tmp/xz-${XZ_VERSION}"
     CFLAGS="$OPT_CFLAGS -fPIC" LDFLAGS="$OPT_LDFLAGS"
 make -j "$NB_PROC" && make install
 test -f /usr/local/xz/lib/liblzma.a || { echo "GATE: liblzma.a missing" >&2; exit 1; }
+rm -rf "/tmp/xz-${XZ_VERSION}"
 echo "xz gates: OK"
 SCRIPT
 
@@ -138,6 +141,7 @@ make -j "$NB_PROC" CC="gcc" CFLAGS="$OPT_CFLAGS -fPIC -D_FILE_OFFSET_BITS=64" li
 install -Dm644 libbz2.a /usr/local/bzip2/lib/libbz2.a
 install -Dm644 bzlib.h  /usr/local/bzip2/include/bzlib.h
 test -f /usr/local/bzip2/lib/libbz2.a || { echo "GATE: libbz2.a missing" >&2; exit 1; }
+rm -rf "/tmp/bzip2-${BZIP2_VERSION}"
 echo "bzip2 gates: OK"
 SCRIPT
 
@@ -156,6 +160,7 @@ make -j "$NB_PROC"
 make install_sw install_ssldirs
 strings /usr/local/ssl/lib*/libcrypto.so | grep "OpenSSL ${OPENSSL_VERSION}" >/dev/null \
     || { echo "GATE: OpenSSL ${OPENSSL_VERSION} not in libcrypto" >&2; exit 1; }
+rm -rf "/tmp/openssl-${OPENSSL_VERSION}"
 echo "openssl gates: OK"
 SCRIPT
 
@@ -186,6 +191,7 @@ file build/tini-static | grep -E 'statically linked|static-pie linked' >/dev/nul
     || { echo "GATE: tini not static" >&2; exit 1; }
 strip --strip-unneeded build/tini-static
 install -Dm755 build/tini-static /sbin/tini
+rm -rf "/tmp/tini-${TINI_VERSION}"
 echo "tini gates: OK"
 SCRIPT
 
@@ -269,6 +275,7 @@ if /tmp/fortify-probe; then fail "FORTIFY probe survived OOB copy"; fi
 find /opt/python/lib/python3.15 -depth -type d \( -name test -o -name tests -o -name idle_test \) -exec rm -rf {} +
 strip --strip-unneeded "$PY_BIN"
 find /opt/python/lib/python3.15/lib-dynload -name '*.so' -exec strip --strip-unneeded {} +
+rm -rf "/tmp/Python-${PYTHON_VERSION}" /tmp/python.tar.xz /tmp/fortify-probe /tmp/fortify-probe.c
 echo "python gates: OK"
 SCRIPT
 
@@ -350,6 +357,7 @@ rm -rf /opt/venv/lib/python3.15/site-packages/setuptools* \
 
 find /opt/venv -name '*.so' -exec strip --strip-unneeded {} +
 /opt/venv/bin/python -m compileall -q /opt/python/lib/python3.15 /opt/venv/lib/python3.15/site-packages
+rm -rf /root/.cargo/registry /root/.cargo/git /tmp/pip-*
 echo "venv gates: OK"
 SCRIPT
 
@@ -366,6 +374,7 @@ LABEL org.opencontainers.image.title="Telegram WebSocket Proxy" \
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONWARNINGS="ignore:OpenSSL 3's legacy provider failed to load" \
     PATH=/opt/venv/bin:$PATH \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     PROXY_HOST=0.0.0.0 \
@@ -425,10 +434,13 @@ COPY --chown=app:app LICENSE ./
 COPY --chown=app:app entrypoint.sh /entrypoint.sh
 
 RUN chmod +x /entrypoint.sh && \
-    /opt/venv/bin/python -c "import sys; open('/entrypoint.sh', 'wb').write(open('/entrypoint.sh', 'rb').read().replace(b'\r\n', b'\n').replace(b'\r', b'\n'))" && \
-    find /app -name '*.py' -exec /opt/venv/bin/python -c "import sys; open(sys.argv[1], 'wb').write(open(sys.argv[1], 'rb').read().replace(b'\r\n', b'\n').replace(b'\r', b'\n'))" {} \; && \
+    /opt/venv/bin/python -c "import sys; d=open('/entrypoint.sh','rb').read(); open('/entrypoint.sh','wb').write(d.replace(b'\r\n', b'\n').replace(b'\r', b'\n'))" && \
+    find /app -name '*.py' -exec /opt/venv/bin/python -c "import sys; d=open(sys.argv[1],'rb').read(); open(sys.argv[1],'wb').write(d.replace(b'\r\n', b'\n').replace(b'\r', b'\n'))" {} \; && \
     /opt/venv/bin/python -m compileall -q /app/proxy && \
-    test -f /app/proxy/healthcheck.py
+    test -s /app/proxy/healthcheck.py && \
+    test -s /entrypoint.sh && \
+    test -s /app/proxy/tg_ws_proxy.py && \
+    grep -q 'exec /opt/venv/bin/python' /entrypoint.sh
 
 # No package manager at runtime; also drops the apk DB.
 RUN rm -rf /sbin/apk /usr/bin/apk /usr/sbin/apk /lib/libapk.so* /usr/lib/libapk* /etc/apk /lib/apk /var/cache/apk
