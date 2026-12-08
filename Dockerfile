@@ -368,6 +368,7 @@ RUN rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
            /usr/local/ssl/lib*/pkgconfig /usr/local/ssl/lib*/engines-* \
            /usr/local/ssl/lib*/ossl-modules && \
     rm -f /usr/local/ssl/lib*/lib*.a && \
+    find /opt/python -name 'libpython*.a' -delete && \
     rm -rf /opt/python/include /opt/python/share \
            /opt/python/lib/python3.15/config-* \
            /opt/python/lib/python3.15/sqlite3 \
