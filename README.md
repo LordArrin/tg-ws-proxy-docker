@@ -8,7 +8,7 @@
 | Тег | Архитектура | Уровень оптимизации | Вариант использования |
 | :--- | :--- | :--- | :--- |
 | `latest` | amd64 + arm64 | Baseline (`x86-64` / `armv8-a`) | Максимальная совместимость — работает на любом процессоре x86_64 (2003 г. и новее) или устройстве с архитектурой ARMv8 |
-| `latest-modern` | amd64 + arm64 | High (`x86-64-v3` / `armv8.2-a` with crypto) | Современные серверы — Intel Haswell+ / AMD Zen+, ARM Cortex-A55+ и новее |
+| `latest-modern` | amd64 + arm64 | High (`x86-64-v3` / `armv8.2-a` with crypto) | Современные серверы — Intel Haswell / AMD Zen+, ARM Cortex-A55 и новее |
 
 Параметры настройки контейнера:
 
