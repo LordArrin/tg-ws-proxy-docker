@@ -32,7 +32,8 @@ SHELL ["/bin/ash", "-euo", "pipefail", "-c"]
 WORKDIR /tmp
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_ROOT_USER_ACTION=ignore
+    PIP_ROOT_USER_ACTION=ignore \
+    PYTHONDONTWRITEBYTECODE=1
 
 RUN apk update && apk upgrade --no-cache && \
     apk add --no-cache \
@@ -285,7 +286,7 @@ set -eu
 . /tmp/env.sh
 
 /opt/python/bin/python3 -m venv /opt/venv
-/opt/venv/bin/pip install --no-cache-dir --upgrade pip
+/opt/venv/bin/pip install --no-cache-dir --no-compile --upgrade pip
 
 # Each RUN is a fresh shell: re-export paths for cffi/uvloop.
 export CFLAGS="$OPT_CFLAGS_NOLTO -fPIC"
@@ -303,9 +304,9 @@ export OPENSSL_NO_VENDOR=1
 export RUSTFLAGS="-C link-arg=-Wl,-z,relro -C link-arg=-Wl,-z,now -C link-arg=-Wl,-z,noexecstack -C link-arg=-Wl,-rpath,/usr/local/ssl/lib64 -C link-arg=-Wl,-rpath,/usr/local/ssl/lib"
 
 if [ "$CRYPTOGRAPHY_FROM_SOURCE" = "ON" ]; then
-    /opt/venv/bin/pip install --no-cache-dir --no-binary :all: -r /tmp/requirements.txt
+    /opt/venv/bin/pip install --no-cache-dir --no-compile --no-binary :all: -r /tmp/requirements.txt
 else
-    /opt/venv/bin/pip install --no-cache-dir --only-binary cryptography --prefer-binary -r /tmp/requirements.txt
+    /opt/venv/bin/pip install --no-cache-dir --no-compile --only-binary cryptography --prefer-binary -r /tmp/requirements.txt
 fi
 
 fail() { echo "VENV GATE FAILED: $*" >&2; exit 1; }
@@ -356,10 +357,39 @@ rm -rf /opt/venv/lib/python3.15/site-packages/setuptools* \
 /opt/venv/bin/python -c 'import importlib.util as u; assert u.find_spec("pip") is None and u.find_spec("setuptools") is None' || fail "pip/setuptools present"
 
 find /opt/venv -name '*.so' -exec strip --strip-unneeded {} +
-/opt/venv/bin/python -m compileall -q /opt/python/lib/python3.15 /opt/venv/lib/python3.15/site-packages
 rm -rf /root/.cargo/registry /root/.cargo/git /tmp/pip-*
 echo "venv gates: OK"
 SCRIPT
+
+# Slim artifacts BEFORE COPY: deleting them in a later runtime layer would NOT
+# shrink the image (the COPY layer keeps the data). Ship sources only: drop all
+# bytecode here; runtime sets PYTHONDONTWRITEBYTECODE=1 and compiles in memory.
+RUN rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
+           /usr/local/ssl/lib*/pkgconfig /usr/local/ssl/lib*/engines-* \
+           /usr/local/ssl/lib*/ossl-modules && \
+    rm -f /usr/local/ssl/lib*/lib*.a && \
+    rm -rf /opt/python/include /opt/python/share \
+           /opt/python/lib/python3.15/config-* \
+           /opt/python/lib/python3.15/sqlite3 \
+           /opt/python/lib/python3.15/tkinter \
+           /opt/python/lib/python3.15/curses \
+           /opt/python/lib/python3.15/dbm \
+           /opt/python/lib/python3.15/venv \
+           /opt/python/lib/python3.15/unittest \
+           /opt/python/lib/python3.15/pydoc_data \
+           /opt/python/lib/python3.15/wsgiref \
+           /opt/python/lib/python3.15/xmlrpc \
+           /opt/python/lib/python3.15/idlelib \
+           /opt/python/lib/python3.15/turtledemo && \
+    for f in pydoc doctest pdb profile pstats timeit trace turtle zipapp tabnanny ftplib imaplib poplib smtplib; do \
+        rm -f "/opt/python/lib/python3.15/$f.py"; \
+    done && \
+    rm -f /opt/python/bin/pip* /opt/python/bin/idle* /opt/python/bin/pydoc* \
+          /opt/python/bin/python3.15-config \
+          /opt/venv/bin/pip* /opt/venv/bin/activate* && \
+    find /opt/python /opt/venv -depth -type d -name '__pycache__' -exec rm -rf {} + && \
+    find /opt/python /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete && \
+    echo "slim gates: OK"
 
 FROM alpine:${ALPINE_VERSION} AS runtime
 
@@ -400,29 +430,8 @@ COPY --from=builder /opt/python/ /opt/python/
 COPY --from=builder /opt/venv/ /opt/venv/
 COPY --from=builder /sbin/tini /sbin/tini
 
-RUN rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
-           /usr/local/ssl/lib*/pkgconfig /usr/local/ssl/lib*/engines-* \
-           /usr/local/ssl/lib*/ossl-modules && \
-    rm -f /usr/local/ssl/lib*/lib*.a /usr/bin/openssl && \
-    rm -rf /opt/python/include /opt/python/share \
-           /opt/python/lib/python3.15/config-* \
-           /opt/python/lib/python3.15/sqlite3 \
-           /opt/python/lib/python3.15/tkinter \
-           /opt/python/lib/python3.15/curses \
-           /opt/python/lib/python3.15/dbm \
-           /opt/python/lib/python3.15/venv \
-           /opt/python/lib/python3.15/unittest \
-           /opt/python/lib/python3.15/pydoc_data \
-           /opt/python/lib/python3.15/wsgiref \
-           /opt/python/lib/python3.15/xmlrpc \
-           /opt/python/lib/python3.15/idlelib \
-           /opt/python/lib/python3.15/turtledemo && \
-    for f in pydoc doctest pdb profile pstats timeit trace turtle zipapp tabnanny ftplib imaplib poplib smtplib; do \
-        rm -f "/opt/python/lib/python3.15/$f.py"; \
-    done && \
-    rm -f /opt/python/bin/pip* /opt/python/bin/idle* /opt/python/bin/pydoc* \
-          /opt/python/bin/python3.15-config \
-          /opt/venv/bin/pip* /opt/venv/bin/activate* && \
+# Artifacts arrive already slim from builder; only base-OS cleanup remains here.
+RUN rm -f /usr/bin/openssl && \
     rm -rf /usr/share/ca-certificates /etc/ca-certificates.conf /usr/sbin/update-ca-certificates && \
     rm -f /usr/bin/wget /usr/bin/curl /usr/bin/nc /usr/bin/telnet /usr/bin/ftp /usr/bin/vi /usr/bin/nano /usr/bin/less /usr/bin/more /usr/bin/awk /usr/bin/perl /usr/bin/sed && \
     ln -sf /opt/python/bin/python3.15 /usr/local/bin/python3 && \
@@ -436,7 +445,7 @@ COPY --chown=app:app entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && \
     /opt/venv/bin/python -c "import sys; d=open('/entrypoint.sh','rb').read(); open('/entrypoint.sh','wb').write(d.replace(b'\r\n', b'\n').replace(b'\r', b'\n'))" && \
     find /app -name '*.py' -exec /opt/venv/bin/python -c "import sys; d=open(sys.argv[1],'rb').read(); open(sys.argv[1],'wb').write(d.replace(b'\r\n', b'\n').replace(b'\r', b'\n'))" {} \; && \
-    /opt/venv/bin/python -m compileall -q /app/proxy && \
+    /opt/venv/bin/python -c "import pathlib; fs=list(pathlib.Path('/app/proxy').rglob('*.py')); assert len(fs)>=10 and all(p.stat().st_size>0 for p in fs), 'proxy files missing/empty'; [compile(p.read_bytes(), str(p), 'exec') for p in fs]; print('proxy syntax OK:', len(fs))" && \
     test -s /app/proxy/healthcheck.py && \
     test -s /entrypoint.sh && \
     test -s /app/proxy/tg_ws_proxy.py && \
