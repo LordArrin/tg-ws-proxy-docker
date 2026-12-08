@@ -107,8 +107,7 @@ jobs:
           pull: true
           push: true
           provenance: false
-          no-cache: ${{ inputs.no_cache == true }}
-          no-cache-filters: runtime
+          no-cache-filters: ${{ inputs.no_cache == true && 'builder,runtime' || 'runtime' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${{ matrix.suffix }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}
