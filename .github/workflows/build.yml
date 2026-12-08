@@ -146,3 +146,40 @@ jobs:
             "$IMG:latest-amd64" "$IMG:latest-arm64"
           docker buildx imagetools create -t "$IMG:${DATE}" \
             "$IMG:${DATE}-amd64" "$IMG:${DATE}-arm64"
+
+  sync-to-dockerhub:
+    needs: [prepare, create-manifests]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GHCR_TOKEN }}" | skopeo login ghcr.io \
+            --username "${{ github.repository_owner }}" --password-stdin
+
+      - name: Log in to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_TOKEN }}" | skopeo login docker.io \
+            --username "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+
+      - name: Sync images to Docker Hub
+        env:
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          set -eu
+          IMAGE="${{ env.IMAGE_NAME }}"
+          for TAG in "latest" "${DATE}" "latest-modern" "${DATE}-modern"; do
+            echo "Syncing $IMAGE:$TAG ..."
+            skopeo copy --all \
+              "docker://ghcr.io/$IMAGE:$TAG" \
+              "docker://docker.io/$IMAGE:$TAG"
+          done
+          echo "All images synced successfully to Docker Hub"
