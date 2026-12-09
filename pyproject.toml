@@ -36,7 +36,7 @@ classifiers = [
 
 dependencies = [
     "cryptography>=51.0.1",
-    "uvloop>=0.23.0",
+    "uvloop>=0.24.0",
     "certifi>=2026.11.20",
     "httpx>=0.29.0",
     "h2>=4.4.1",
