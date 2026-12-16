@@ -1,5 +1,5 @@
 ARG ALPINE_VERSION=3.25
-ARG IMAGE_VERSION=1.15.1
+ARG IMAGE_VERSION=1.15.0
 
 ARG PYTHON_VERSION=3.15.3
 ARG OPENSSL_VERSION=4.1.1
@@ -251,7 +251,7 @@ readelf -sW "$PY_BIN" | grep '__stack_chk_fail' >/dev/null || fail "no stack pro
 set -- /opt/python/lib/python${PY_MAJMIN}/lib-dynload/_ssl*.so
 SSL_SO="$1"
 test -e "$SSL_SO" || fail "_ssl module not found"
-file "$SSL_SO" | grep 'shared object' >/dev/null || fail "_ssl is not a9 shared object"
+file "$SSL_SO" | grep 'shared object' >/dev/null || fail "_ssl is not a shared object"
 readelf -sW "$SSL_SO" | grep '__stack_chk_fail' >/dev/null || fail "hardening not applied to _ssl"
 readelf -dW "$SSL_SO" | grep -E 'libssl|libcrypto' >/dev/null || fail "OpenSSL not linked into _ssl"
 readelf -dW "$SSL_SO" | grep -E 'RUNPATH|RPATH' | grep '/usr/local/ssl' >/dev/null || fail "_ssl missing OpenSSL rpath"
@@ -369,33 +369,42 @@ SCRIPT
 # Slim artifacts BEFORE COPY: deleting them in a later runtime layer would NOT
 # shrink the image (the COPY layer keeps the data). Ship sources only: drop all
 # bytecode here; runtime sets PYTHONDONTWRITEBYTECODE=1 and compiles in memory.
-RUN rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
-           /usr/local/ssl/lib*/pkgconfig /usr/local/ssl/lib*/engines-* \
-           /usr/local/ssl/lib*/ossl-modules && \
-    rm -f /usr/local/ssl/lib*/lib*.a && \
-    find /opt/python -name 'libpython*.a' -delete && \
-    rm -rf /opt/python/include /opt/python/share \
-           /opt/python/lib/python${PY_MAJMIN}/config-* \
-           /opt/python/lib/python${PY_MAJMIN}/sqlite3 \
-           /opt/python/lib/python${PY_MAJMIN}/tkinter \
-           /opt/python/lib/python${PY_MAJMIN}/curses \
-           /opt/python/lib/python${PY_MAJMIN}/dbm \
-           /opt/python/lib/python${PY_MAJMIN}/venv \
-           /opt/python/lib/python${PY_MAJMIN}/unittest \
-           /opt/python/lib/python${PY_MAJMIN}/pydoc_data \
-           /opt/python/lib/python${PY_MAJMIN}/wsgiref \
-           /opt/python/lib/python${PY_MAJMIN}/xmlrpc \
-           /opt/python/lib/python${PY_MAJMIN}/idlelib \
-           /opt/python/lib/python${PY_MAJMIN}/turtledemo && \
-    for f in pydoc doctest pdb profile pstats timeit trace turtle zipapp tabnanny ftplib imaplib poplib smtplib; do \
-        rm -f "/opt/python/lib/python${PY_MAJMIN}/$f.py"; \
-    done && \
-    rm -f /opt/python/bin/pip* /opt/python/bin/idle* /opt/python/bin/pydoc* \
-          /opt/python/bin/python${PY_MAJMIN}-config \
-          /opt/venv/bin/pip* /opt/venv/bin/activate* && \
-    find /opt/python /opt/venv -depth -type d -name '__pycache__' -exec rm -rf {} + && \
-    find /opt/python /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete && \
-    echo "slim gates: OK"
+RUN <<'SCRIPT'
+set -eu
+. /tmp/env.sh
+
+rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
+       /usr/local/ssl/lib*/pkgconfig /usr/local/ssl/lib*/engines-* \
+       /usr/local/ssl/lib*/ossl-modules
+rm -f /usr/local/ssl/lib*/lib*.a
+find /opt/python -name 'libpython*.a' -delete
+rm -rf /opt/python/include /opt/python/share \
+       /opt/python/lib/python${PY_MAJMIN}/config-* \
+       /opt/python/lib/python${PY_MAJMIN}/sqlite3 \
+       /opt/python/lib/python${PY_MAJMIN}/tkinter \
+       /opt/python/lib/python${PY_MAJMIN}/curses \
+       /opt/python/lib/python${PY_MAJMIN}/dbm \
+       /opt/python/lib/python${PY_MAJMIN}/venv \
+       /opt/python/lib/python${PY_MAJMIN}/unittest \
+       /opt/python/lib/python${PY_MAJMIN}/pydoc_data \
+       /opt/python/lib/python${PY_MAJMIN}/wsgiref \
+       /opt/python/lib/python${PY_MAJMIN}/xmlrpc \
+       /opt/python/lib/python${PY_MAJMIN}/idlelib \
+       /opt/python/lib/python${PY_MAJMIN}/turtledemo
+
+for f in pydoc doctest pdb profile pstats timeit trace turtle zipapp tabnanny ftplib imaplib poplib smtplib; do
+    rm -f "/opt/python/lib/python${PY_MAJMIN}/$f.py"
+done
+
+rm -f /opt/python/bin/pip* /opt/python/bin/idle* /opt/python/bin/pydoc* \
+      /opt/python/bin/python${PY_MAJMIN}-config \
+      /opt/venv/bin/pip* /opt/venv/bin/activate*
+
+find /opt/python /opt/venv -depth -type d -name '__pycache__' -exec rm -rf {} +
+find /opt/python /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+
+echo "slim gates: OK"
+SCRIPT
 
 FROM alpine:${ALPINE_VERSION} AS runtime
 
