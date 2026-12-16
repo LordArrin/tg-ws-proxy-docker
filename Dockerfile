@@ -1,5 +1,5 @@
 ARG ALPINE_VERSION=3.25
-ARG IMAGE_VERSION=1.15.0
+ARG IMAGE_VERSION=1.15.1
 
 ARG PYTHON_VERSION=3.15.3
 ARG OPENSSL_VERSION=4.1.1
@@ -62,7 +62,12 @@ HARDENING_CFLAGS="-fstack-protector-strong -fstack-clash-protection --param=ssp-
 -fno-plt -fno-semantic-interposition -ftrivial-auto-var-init=zero -fzero-call-used-regs=used-gpr \
 -fno-delete-null-pointer-checks -fipa-pta -fomit-frame-pointer -fwrapv"
 
+# Compute PY_MAJMIN (e.g., "3.15" from "3.15.3") for path parameterization
+PY_MAJMIN="${PYTHON_VERSION%.*}"
+
 cat > /tmp/env.sh <<EOF
+export PYTHON_VERSION='$PYTHON_VERSION'
+export PY_MAJMIN='$PY_MAJMIN'
 export NB_PROC='$NB_PROC'
 export LTO_FLAG='$LTO_FLAG' PY_LTO='$PY_LTO' PY_PGO='$PY_PGO' PY_TAILCALL='$PY_TAILCALL'
 export MARCH='$MARCH' MTUNE='$MTUNE' CFI_FLAGS='$CFI_FLAGS'
@@ -224,7 +229,7 @@ make -j "$NB_PROC"
 make install
 
 PY=/opt/python/bin/python3
-PY_BIN=/opt/python/bin/python3.15
+PY_BIN="/opt/python/bin/python${PY_MAJMIN}"
 fail() { echo "PYTHON GATE FAILED: $*" >&2; exit 1; }
 
 "$PY" -c 'import sys,os; assert sys.version.split()[0]==os.environ["PYTHON_VERSION"], sys.version' || fail "version"
@@ -243,14 +248,14 @@ if readelf -lW "$PY_BIN" | grep 'GNU_STACK' | grep 'RWE'; then fail "executable 
 readelf -sW "$PY_BIN" | grep '__stack_chk_fail' >/dev/null || fail "no stack protector"
 
 # OpenSSL is linked into the _ssl module, not the interpreter binary.
-set -- /opt/python/lib/python3.15/lib-dynload/_ssl*.so
+set -- /opt/python/lib/python${PY_MAJMIN}/lib-dynload/_ssl*.so
 SSL_SO="$1"
 test -e "$SSL_SO" || fail "_ssl module not found"
-file "$SSL_SO" | grep 'shared object' >/dev/null || fail "_ssl is not a shared object"
+file "$SSL_SO" | grep 'shared object' >/dev/null || fail "_ssl is not a9 shared object"
 readelf -sW "$SSL_SO" | grep '__stack_chk_fail' >/dev/null || fail "hardening not applied to _ssl"
 readelf -dW "$SSL_SO" | grep -E 'libssl|libcrypto' >/dev/null || fail "OpenSSL not linked into _ssl"
 readelf -dW "$SSL_SO" | grep -E 'RUNPATH|RPATH' | grep '/usr/local/ssl' >/dev/null || fail "_ssl missing OpenSSL rpath"
-if find /opt/python/lib/python3.15/lib-dynload -name '*.so' -exec readelf -dW {} + \
+if find /opt/python/lib/python${PY_MAJMIN}/lib-dynload -name '*.so' -exec readelf -dW {} + \
    | grep -E 'NEEDED.*(libz\.so|libffi\.so|liblzma\.so|libbz2\.so)'; then
     fail "expected static zlib/libffi/lzma/bz2"
 fi
@@ -261,7 +266,7 @@ fi
 
 if [ -n "$PY_TAILCALL" ]; then
     grep -Eq '^#define[[:space:]]+_Py_TAIL_CALL_INTERP[[:space:]]+1' \
-        /opt/python/include/python3.15/pyconfig.h || fail "tail-call interpreter not in pyconfig.h"
+        /opt/python/include/python${PY_MAJMIN}/pyconfig.h || fail "tail-call interpreter not in pyconfig.h"
 fi
 
 cat > /tmp/fortify-probe.c <<'EOF'
@@ -273,9 +278,9 @@ cc $OPT_CFLAGS_NOLTO -o /tmp/fortify-probe /tmp/fortify-probe.c
 if /tmp/fortify-probe; then fail "FORTIFY probe survived OOB copy"; fi
 
 # Keep include/ and config-*: the venv stage builds C extensions against them.
-find /opt/python/lib/python3.15 -depth -type d \( -name test -o -name tests -o -name idle_test \) -exec rm -rf {} +
+find /opt/python/lib/python${PY_MAJMIN} -depth -type d \( -name test -o -name tests -o -name idle_test \) -exec rm -rf {} +
 strip --strip-unneeded "$PY_BIN"
-find /opt/python/lib/python3.15/lib-dynload -name '*.so' -exec strip --strip-unneeded {} +
+find /opt/python/lib/python${PY_MAJMIN}/lib-dynload -name '*.so' -exec strip --strip-unneeded {} +
 rm -rf "/tmp/Python-${PYTHON_VERSION}" /tmp/python.tar.xz /tmp/fortify-probe /tmp/fortify-probe.c
 echo "python gates: OK"
 SCRIPT
@@ -338,7 +343,7 @@ uvloop.run(main())
 print("uvloop", uvloop.__version__, "I/O OK")
 EOF
 
-set -- /opt/venv/lib/python3.15/site-packages/cryptography/hazmat/bindings/_rust*.so
+set -- /opt/venv/lib/python${PY_MAJMIN}/site-packages/cryptography/hazmat/bindings/_rust*.so
 RUST_SO="$1"
 test -e "$RUST_SO" || fail "_rust extension not found"
 if readelf -dW "$RUST_SO" | grep -E 'NEEDED.*libcrypto'; then
@@ -350,10 +355,10 @@ else
 fi
 
 /opt/venv/bin/python -m pip uninstall -y pip
-rm -rf /opt/python/lib/python3.15/ensurepip /opt/python/lib/python3.15/site-packages
-rm -rf /opt/venv/lib/python3.15/site-packages/setuptools* \
-       /opt/venv/lib/python3.15/site-packages/wheel* \
-       /opt/venv/lib/python3.15/site-packages/pkg_resources*
+rm -rf /opt/python/lib/python${PY_MAJMIN}/ensurepip /opt/python/lib/python${PY_MAJMIN}/site-packages
+rm -rf /opt/venv/lib/python${PY_MAJMIN}/site-packages/setuptools* \
+       /opt/venv/lib/python${PY_MAJMIN}/site-packages/wheel* \
+       /opt/venv/lib/python${PY_MAJMIN}/site-packages/pkg_resources*
 /opt/venv/bin/python -c 'import importlib.util as u; assert u.find_spec("pip") is None and u.find_spec("setuptools") is None' || fail "pip/setuptools present"
 
 find /opt/venv -name '*.so' -exec strip --strip-unneeded {} +
@@ -370,23 +375,23 @@ RUN rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
     rm -f /usr/local/ssl/lib*/lib*.a && \
     find /opt/python -name 'libpython*.a' -delete && \
     rm -rf /opt/python/include /opt/python/share \
-           /opt/python/lib/python3.15/config-* \
-           /opt/python/lib/python3.15/sqlite3 \
-           /opt/python/lib/python3.15/tkinter \
-           /opt/python/lib/python3.15/curses \
-           /opt/python/lib/python3.15/dbm \
-           /opt/python/lib/python3.15/venv \
-           /opt/python/lib/python3.15/unittest \
-           /opt/python/lib/python3.15/pydoc_data \
-           /opt/python/lib/python3.15/wsgiref \
-           /opt/python/lib/python3.15/xmlrpc \
-           /opt/python/lib/python3.15/idlelib \
-           /opt/python/lib/python3.15/turtledemo && \
+           /opt/python/lib/python${PY_MAJMIN}/config-* \
+           /opt/python/lib/python${PY_MAJMIN}/sqlite3 \
+           /opt/python/lib/python${PY_MAJMIN}/tkinter \
+           /opt/python/lib/python${PY_MAJMIN}/curses \
+           /opt/python/lib/python${PY_MAJMIN}/dbm \
+           /opt/python/lib/python${PY_MAJMIN}/venv \
+           /opt/python/lib/python${PY_MAJMIN}/unittest \
+           /opt/python/lib/python${PY_MAJMIN}/pydoc_data \
+           /opt/python/lib/python${PY_MAJMIN}/wsgiref \
+           /opt/python/lib/python${PY_MAJMIN}/xmlrpc \
+           /opt/python/lib/python${PY_MAJMIN}/idlelib \
+           /opt/python/lib/python${PY_MAJMIN}/turtledemo && \
     for f in pydoc doctest pdb profile pstats timeit trace turtle zipapp tabnanny ftplib imaplib poplib smtplib; do \
-        rm -f "/opt/python/lib/python3.15/$f.py"; \
+        rm -f "/opt/python/lib/python${PY_MAJMIN}/$f.py"; \
     done && \
     rm -f /opt/python/bin/pip* /opt/python/bin/idle* /opt/python/bin/pydoc* \
-          /opt/python/bin/python3.15-config \
+          /opt/python/bin/python${PY_MAJMIN}-config \
           /opt/venv/bin/pip* /opt/venv/bin/activate* && \
     find /opt/python /opt/venv -depth -type d -name '__pycache__' -exec rm -rf {} + && \
     find /opt/python /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete && \
@@ -394,6 +399,7 @@ RUN rm -rf /usr/local/ssl/include /usr/local/ssl/bin \
 
 FROM alpine:${ALPINE_VERSION} AS runtime
 
+ARG PYTHON_VERSION
 ARG IMAGE_VERSION
 
 SHELL ["/bin/ash", "-euo", "pipefail", "-c"]
@@ -417,9 +423,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CFPROXY_DOMAIN= \
     CFPROXY_WORKER_DOMAIN=
 
+# ca-certificates-bundle is smaller and doesn't need update-ca-certificates
 RUN apk update && apk upgrade --no-cache && \
-    apk add --no-cache ca-certificates libgcc && \
-    update-ca-certificates && \
+    apk add --no-cache ca-certificates-bundle libgcc libstdc++ libatomic && \
     addgroup -S -g 1001 app && \
     adduser -S -u 1001 -G app -h /home/app -s /sbin/nologin app && \
     mkdir -p /home/app/.local /tmp/tg-proxy && \
@@ -433,9 +439,9 @@ COPY --from=builder /sbin/tini /sbin/tini
 
 # Artifacts arrive already slim from builder; only base-OS cleanup remains here.
 RUN rm -f /usr/bin/openssl && \
-    rm -rf /usr/share/ca-certificates /etc/ca-certificates.conf /usr/sbin/update-ca-certificates && \
     rm -f /usr/bin/wget /usr/bin/curl /usr/bin/nc /usr/bin/telnet /usr/bin/ftp /usr/bin/vi /usr/bin/nano /usr/bin/less /usr/bin/more /usr/bin/awk /usr/bin/perl /usr/bin/sed && \
-    ln -sf /opt/python/bin/python3.15 /usr/local/bin/python3 && \
+    PY_MAJMIN="${PYTHON_VERSION%.*}" && \
+    ln -sf "/opt/python/bin/python${PY_MAJMIN}" /usr/local/bin/python3 && \
     /opt/venv/bin/python -c 'import ssl,hashlib,zlib,ctypes,bz2,lzma,cryptography,uvloop,httpx,h2,certifi; print(ssl.OPENSSL_VERSION); print(zlib.ZLIB_VERSION)'
 
 WORKDIR /app
