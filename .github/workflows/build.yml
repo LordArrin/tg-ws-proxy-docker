@@ -2,12 +2,6 @@ name: Build and push images
 
 on:
   workflow_dispatch:
-    inputs:
-      no_cache:
-        description: "Rebuild without cache (refresh Alpine base and packages)"
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -107,7 +101,7 @@ jobs:
           pull: true
           push: true
           provenance: false
-          no-cache-filters: ${{ inputs.no_cache == true && 'builder,runtime' || 'runtime' }}
+          no-cache-filters: runtime
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${{ matrix.suffix }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.date }}-${{ matrix.suffix }}
